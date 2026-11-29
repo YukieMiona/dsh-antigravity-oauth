@@ -897,7 +897,14 @@ export class AntigravitySession {
   }
 
   async saveAdvancedSettings(settings: Partial<AdvancedSettings>): Promise<AdvancedSettings> {
+    // Only for the log line; a failed read must not fail the save.
+    const before = (this.cachedAdvanced ?? await this.store.getAdvanced().catch(() => undefined))?.enabledModels ?? []
     const saved = await this.store.setAdvanced(settings)
+    const after = saved.enabledModels ?? []
+    if (before.join(',') !== after.join(',')) {
+      // The API server refuses every model that is not in this list, so a change here can stop a client.
+      console.info(`[dsh-antigravity-oauth] enabled models changed: ${before.join(', ') || '(none)'} -> ${after.join(', ') || '(none)'}`)
+    }
     this.cachedAdvanced = saved
     return saved
   }

@@ -160,6 +160,15 @@ describe('agy runner against a fake binary', () => {
     return path
   }
 
+  it('sends no --effort with a model ID that names its effort', () => {
+    const named = agyArgs({ cwd: '/ws', model: 'gemini-4-hydrogen-low', effort: 'medium' })
+    expect(named).not.toContain('--effort')
+    expect(named.slice(named.indexOf('--model'), named.indexOf('--model') + 2)).toEqual(['--model', 'gemini-4-hydrogen-low'])
+    for (const model of ['gemini-4-neon-xhigh', 'gemini-4-carbon-high', 'gpt-oss-120b-medium']) expect(agyArgs({ cwd: '/ws', model, effort: 'low' })).not.toContain('--effort')
+    const base = agyArgs({ cwd: '/ws', model: 'gemini-3.8-flash', effort: 'medium' })
+    expect(base.slice(base.indexOf('--effort'), base.indexOf('--effort') + 2)).toEqual(['--effort', 'medium'])
+  })
+
   it('builds locked-down arguments with agent and effort, prompt last', () => {
     const args = agyArgs({ cwd: '/ws', model: 'gemini-3.8-flash', effort: 'low', agent: 'dsh-agy-x' }, '/tmp/run.log')
     expect(args).toContain(agySettings('/ws'))
@@ -355,13 +364,50 @@ process.stdin.on('data', d => {
     await expect(runAgy(options)).resolves.toMatchObject({ response: 'ok' })
     const lines = (await readFile(order, 'utf8')).trim().split('\n')
     const [first, spare] = [lines[0]!.split(' ')[1], lines[2]!.split(' ')[1]]
-    // The second request went to the spare that was started before it, not to a new process.
-    expect(lines.slice(0, 4)).toEqual([`start ${first}`, `message ${first}`, `start ${spare}`, `message ${spare}`])
+    // The second request went to the spare that was started before it, not to a new process; taking the
+    // spare starts the next one at once, so a third start may come before that message.
+    expect(lines.slice(0, 3)).toEqual([`start ${first}`, `message ${first}`, `start ${spare}`])
+    expect(lines).toContain(`message ${spare}`)
+    expect(lines.filter(line => line.startsWith('start ')).length).toBeGreaterThanOrEqual(3)
     // A spare for other arguments is not used; it is stopped instead.
     await vi.waitFor(() => expect(hasAgySpare()).toBe(true))
     await expect(runAgy({ ...options, model: 'other' })).resolves.toMatchObject({ response: 'ok' })
     stopAgySpare()
     expect(hasAgySpare()).toBe(false)
+  })
+
+  it('starts the spare for the next request once a cold run has done its setup, before it ends', async () => {
+    setMemoryProbe(() => 2 * 1024 ** 3)
+    const order = join(dir, 'cold-spare.log')
+    const binary = await fakeAgy(`
+const fs = require('node:fs')
+const log = process.argv[process.argv.indexOf('--log-file') + 1]
+fs.appendFileSync(${JSON.stringify(order)}, 'start ' + process.pid + '\\n')
+let buf = ''
+process.stdin.on('data', d => {
+  buf += d
+  if (!buf.includes('\\n')) return
+  const d2 = new Date(), p = n => String(n).padStart(2, '0')
+  fs.appendFileSync(log, 'I1129 ' + p(d2.getHours()) + ':' + p(d2.getMinutes()) + ':' + p(d2.getSeconds()) + '.000000       1 server.go:1858] Sending user message to conversation c\\n')
+  setTimeout(() => {
+    fs.appendFileSync(${JSON.stringify(order)}, 'result ' + process.pid + '\\n')
+    console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
+    process.exit(0)
+  }, 1500)
+})`, 'agy-cold-spare')
+    await expect(runAgy({ binary, cwd: join(dir, 'ws'), model: 'm', agent: 'fixed', prompt: 'x', warm: true })).resolves.toMatchObject({ response: 'ok' })
+    const lines = (await readFile(order, 'utf8')).trim().split('\n')
+    const first = lines[0]!.split(' ')[1]
+    // A second process (the spare) started before the first run wrote its result.
+    expect(lines.findIndex(line => line.startsWith('start ') && !line.endsWith(first!))).toBeLessThan(lines.indexOf(`result ${first}`))
+    expect(hasAgySpare()).toBe(true)
+  })
+
+  it('leaves a spare after a run that failed', async () => {
+    setMemoryProbe(() => 2 * 1024 ** 3)
+    const failing = await fakeAgy(`process.stdin.resume(); process.stdin.on('end', () => process.exit(1))`, 'agy-fails')
+    await expect(runAgy({ binary: failing, cwd: join(dir, 'ws'), model: 'm', agent: 'fixed', prompt: 'x', warm: true })).rejects.toMatchObject({ kind: 'failed' })
+    await vi.waitFor(() => expect(hasAgySpare()).toBe(true))
   })
 
   it('starts no spare without memory to spare or for a run that is not warm', async () => {
