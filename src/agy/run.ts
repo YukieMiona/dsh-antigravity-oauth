@@ -215,7 +215,7 @@ async function acquireTurn(signal?: AbortSignal, timeoutMs?: number, interactive
  */
 export const CAPACITY_COOLDOWN_MS = 45_000
 const capacityUntil = new Map<string, number>()
-const capacityKey = (options: Pick<AgyRunOptions, 'model' | 'effort'>): string => `${options.model}/${options.effort ?? ''}`
+const capacityKey = (options: Pick<AgyRunOptions, 'model' | 'effort'>): string => `${options.model}/${modelNamesEffort(options.model) ? '' : options.effort ?? ''}`
 
 /** Seconds until a model that Google refused for capacity is tried again; 0 when it is not held back. */
 export function capacityRetryAfter(options: Pick<AgyRunOptions, 'model' | 'effort'>, now = Date.now()): number {

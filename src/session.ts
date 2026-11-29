@@ -897,7 +897,8 @@ export class AntigravitySession {
   }
 
   async saveAdvancedSettings(settings: Partial<AdvancedSettings>): Promise<AdvancedSettings> {
-    const before = (this.cachedAdvanced ?? await this.store.getAdvanced()).enabledModels ?? []
+    // Only for the log line; a failed read must not fail the save.
+    const before = (this.cachedAdvanced ?? await this.store.getAdvanced().catch(() => undefined))?.enabledModels ?? []
     const saved = await this.store.setAdvanced(settings)
     const after = saved.enabledModels ?? []
     if (before.join(',') !== after.join(',')) {
