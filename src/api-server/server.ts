@@ -642,6 +642,8 @@ export class AntigravityApiServer {
       ? suffixed[2]
       : typeof body.reasoning_effort === 'string' && isReasoningEffort(body.reasoning_effort) ? body.reasoning_effort : undefined
     if (!isPublicModelId(baseModel) || !enabledModels.includes(baseModel as PublicModelId)) {
+      // A client can get this for hours without a trace on this side (2026-11-24/25, 293 requests).
+      console.warn(`[dsh-antigravity-oauth] api-server: model ${JSON.stringify(modelName).slice(0, 80)} is not enabled (enabled: ${enabledModels.join(', ')}); 400 model_not_found`)
       sendError(res, 400, `The model '${modelName}' does not exist or is not enabled in Antigravity settings.`, 'invalid_request_error', 'model_not_found')
       return
     }

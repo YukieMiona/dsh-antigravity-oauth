@@ -391,12 +391,18 @@ function usefulStderr(stderr: string): string {
     .slice(0, 600)
 }
 
+/** agy's effort-named model IDs (`gemini-4-hydrogen-low`, `-medium`, `-high`, `-xhigh`, `gpt-oss-120b-medium`). */
+export function modelNamesEffort(model: string): boolean {
+  return /-(minimal|low|medium|high|xhigh)$/.test(model)
+}
+
 export function agyArgs(options: Pick<AgyRunOptions, 'cwd' | 'model' | 'effort' | 'agent' | 'allowWorkspaceRead'>, logFile?: string): string[] {
   return [
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
     '--model', options.model,
-    ...options.effort === undefined ? [] : ['--effort', options.effort],
+    // An ID such as `gemini-4-hydrogen-low` names its effort; agy refuses it with any other --effort.
+    ...options.effort === undefined || modelNamesEffort(options.model) ? [] : ['--effort', options.effort],
     ...options.agent === undefined ? [] : ['--agent', options.agent],
     '--sandbox',
     '--settings', agySettings(options.cwd, options.allowWorkspaceRead === true),
@@ -467,11 +473,15 @@ interface Spare {
   onError: () => void
   idle: ReturnType<typeof setTimeout>
 }
-export const AGY_SPARE_IDLE_MS = 5 * 60_000
+// Measured 2026-11-29: of 96 cold runs after more than 5 idle minutes, 75 came within 30 minutes. An idle
+// spare peaks at about 300 MB RSS while it starts, holds about 200 MB after a minute, and is mostly
+// swapped out after two; it made no call to Google while it waited (3 min observed).
+export const AGY_SPARE_IDLE_MS = 30 * 60_000
 let spare: Spare | undefined
 
+// The key follows agyArgs: an effort-named model ID gets no --effort, so the effort is not part of it.
 const spareKey = (options: AgyRunOptions): string =>
-  JSON.stringify([options.binary, options.cwd, options.model, options.effort ?? '', options.agent ?? ''])
+  JSON.stringify([options.binary, options.cwd, options.model, modelNamesEffort(options.model) ? '' : options.effort ?? '', options.agent ?? ''])
 
 function dropSpare(stale: Spare): void {
   clearTimeout(stale.idle)
@@ -495,7 +505,7 @@ export function hasAgySpare(): boolean {
 async function startSpare(options: AgyRunOptions): Promise<void> {
   if (spare !== undefined || options.allowWorkspaceRead === true) return
   // Its start-up makes calls to Google; never during a hold, and never at the cost of memory.
-  if (rateLimitRetryAfter() > 0 || quotaRetryAfter(options.model) > 0) return
+  if (rateLimitRetryAfter() > 0 || quotaRetryAfter(options.model) > 0 || capacityRetryAfter(options) > 0) return
   if (memoryProbe() < AGY_SECOND_SLOT_MIN_AVAILABLE_BYTES) return
   const log = join(await agyLogDir(), `run-${randomUUID()}.log`)
   if (spare !== undefined) return
@@ -610,6 +620,16 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
     const late = unreachable(acquired)
     if (late !== undefined) throw deadlineError(late)
     const taken = options.warm === true ? takeSpare(options) : undefined
+    // The next request of a burst comes 9-36 s later (p25-p75, 2026-11-26 to 11-29), sooner than a spare
+    // started after this run ends is ready. A taken spare has done its setup, so the next one starts now;
+    // a cold run starts it once its own setup is done, so two agy starts never share the 2 cores.
+    let nextSpare = false
+    const prepareNextSpare = (): void => {
+      if (nextSpare || options.warm !== true) return
+      nextSpare = true
+      void startSpare(options).catch(() => undefined)
+    }
+    if (taken !== undefined) prepareNextSpare()
     logFile = taken?.log ?? join(await agyLogDir(), `run-${randomUUID()}.log`)
     const log = logFile
     const queue: AgyEvent[] = []
@@ -673,7 +693,7 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
       if (end < 0) return
       const lines = text.slice(0, end)
       for (const line of lines.split('\n')) {
-        if (sentAt === undefined && line.includes('Sending user message')) sentAt = glogTime(line, spawnAt!)
+        if (sentAt === undefined && line.includes('Sending user message')) { sentAt = glogTime(line, spawnAt!); prepareNextSpare() }
         else if (googleAt === undefined && line.includes('streamGenerateContent')) googleAt = glogTime(line, spawnAt!)
       }
       for (const match of lines.matchAll(RETRY_LINE)) {
@@ -821,7 +841,8 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
     } else {
       cleanUp()
     }
-    if (options.warm === true && outcome === 'ok') void startSpare(options).catch(() => undefined)
+    // After any end but a hold (startSpare checks the holds), so an aborted or failed run leaves a spare too.
+    if (options.warm === true) void startSpare(options).catch(() => undefined)
   }
 }
 
