@@ -306,7 +306,9 @@ export function formatWait(ms: number): string {
 }
 
 /** Record a 429 and return how long it holds requests back. Exported for tests. */
-export function holdAfter(limit: RateLimit, model: string, now = Date.now()): number {
+export function holdAfter(limit: RateLimit, model: string, now = Date.now(), home?: string): number {
+  // A run of the account before a switch can end after it; its hold must not stop the new account.
+  if (home !== undefined && holdsAccount !== null && home !== holdsAccount) return limit.delayMs ?? RATE_LIMIT_BASE_HOLD_MS
   if (limit.kind === 'quota-spent') {
     const hold = Math.min(QUOTA_SPENT_MAX_HOLD_MS, limit.delayMs ?? QUOTA_SPENT_HOLD_MS)
     quotaSpentUntil.set(model, Math.max(quotaSpentUntil.get(model) ?? 0, now + hold))
@@ -439,10 +441,10 @@ const RETRY_LINE = /Run: attempt (\d+) failed \((.*)\), retrying in/g
 const TOO_LARGE = /maxMessageTokens must be positive|exceeds? (the )?(context|token) (window|limit)/i
 
 /** The error for a refused model call. A 429 also starts its hold, so call this once for each run. */
-function upstreamError(reason: string, model: string): AgyError {
+function upstreamError(reason: string, model: string, home?: string): AgyError {
   const limit = classifyRateLimit(reason)
   if (limit !== undefined) {
-    const hold = holdAfter(limit, model)
+    const hold = holdAfter(limit, model, Date.now(), home ?? '')
     const detail = reason.slice(0, 200)
     return limit.kind === 'quota-spent'
       ? new AgyError(`Google says the quota for ${model} is used up (${detail}); ${model} rests for ${formatWait(hold)}`, 'rate-limited', hold)
@@ -722,9 +724,9 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
         retries += 1
         lastRefusal = match[2]!
         // A request with a deadline has no time for agy's retries.
-        const limit = RATE_LIMITED.test(lastRefusal) || deadlineAt !== undefined ? 1 : options.maxUpstreamAttempts
+        const limit = classifyRateLimit(lastRefusal) !== undefined || deadlineAt !== undefined ? 1 : options.maxUpstreamAttempts
         if (gaveUp === undefined && limit !== undefined && Number(match[1]) >= limit) {
-          gaveUp = upstreamError(lastRefusal, options.model)
+          gaveUp = upstreamError(lastRefusal, options.model, options.home)
           stopChild(running)
         }
       }
@@ -807,13 +809,13 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
         // agy reports a spent quota in its result ("Individual quota reached. ... Resets in 69h"), not
         // always as a refused call in its log; it is a 429 with a hold, not a plain failure.
         if (resultError !== undefined && result?.status !== 'SUCCESS' && classifyRateLimit(resultError) !== undefined) {
-          return finish(upstreamError(resultError, options.model))
+          return finish(upstreamError(resultError, options.model, options.home))
         }
         if (resultError !== undefined && TOO_LARGE.test(resultError)) {
           return finish(new AgyError(`the request is larger than the Antigravity CLI accepts for ${options.model} (${resultError.slice(0, 200)})`, 'too-large'))
         }
         // agy gave up by itself after its own retries, before any model call succeeded.
-        if (lastRefusal !== undefined && !sawModelOutput) return finish(upstreamError(lastRefusal, options.model))
+        if (lastRefusal !== undefined && !sawModelOutput) return finish(upstreamError(lastRefusal, options.model, options.home))
         const refusal = lastRefusal === undefined ? '' : ` (earlier refusal: ${lastRefusal.slice(0, 200)})`
         const reason = resultError === undefined ? '' : `: ${resultError.slice(0, 300)}`
         if (result === undefined) return finish(new AgyError(`agy exited with code ${code ?? 'null'} without a result${reason}${detail ? `: ${detail}` : ''}${refusal}`, 'failed'))

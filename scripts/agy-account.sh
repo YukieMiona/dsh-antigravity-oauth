@@ -14,7 +14,8 @@ name=${1:-}
 case "$name" in
   ''|-*) echo "usage: $0 <name> [--import <token-file>]" >&2; exit 2 ;;
 esac
-if ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$'; then
+# grep checks line by line, so a name with a newline must fail first.
+if [ "$(printf '%s' "$name" | wc -l)" -ne 0 ] || ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$'; then
   echo "invalid name: use letters, digits and . _ @ + - (at most 64)" >&2; exit 2
 fi
 

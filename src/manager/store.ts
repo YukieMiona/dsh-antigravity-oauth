@@ -139,7 +139,13 @@ function parseStored(raw: unknown): ManagerSettings {
     agyTitles: data.agyTitles !== false,
     agyPromptRewrite: data.agyPromptRewrite === true,
     agyPromptRewrites: parsePromptRewrites(data.agyPromptRewrites),
-    agyAccount: (() => { try { return parseAgyAccount(data.agyAccount) } catch { return '' } })(),
+    agyAccount: (() => {
+      try { return parseAgyAccount(data.agyAccount) } catch {
+        // A typo here moves the traffic to the default Google account, so say so.
+        console.warn(`[dsh-antigravity-oauth] route settings: agy account ${JSON.stringify(data.agyAccount).slice(0, 80)} is not a valid folder name; using the default account`)
+        return ''
+      }
+    })(),
   }
 }
 

@@ -441,6 +441,9 @@ process.stdin.on('end', () => {})`, 'agy-home')
     holdAfter({ kind: 'quota-spent' }, 'm')
     await runAgy({ ...base, home: b })
     expect((await readFile(homes, 'utf8')).trim().split('\n')).toEqual([a, b])
+    // A run of account A that ends after the switch to B leaves no hold on B.
+    holdAfter({ kind: 'quota-spent', delayMs: 3_600_000 }, 'm', Date.now(), a)
+    expect(quotaRetryAfter('m')).toBe(0)
   })
 
   it('starts no spare without memory to spare or for a run that is not warm', async () => {
