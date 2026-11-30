@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { AGY_ACCOUNT_NAME, type AgyAccount } from '../agy/accounts.ts'
 
 /**
  * Route model requests through a local OpenAI-compatible gateway (Antigravity Manager) instead of
@@ -32,6 +33,8 @@ export interface ManagerSettings {
   agyPromptRewrite: boolean
   /** Extra plain-text rules for `agyPromptRewrite`, edited in the settings file. At most 50. */
   agyPromptRewrites: Array<{ find: string, replace: string }>
+  /** agy account for the `agy` route (a folder name, see agy/accounts.ts); "" is the default account. */
+  agyAccount: string
 }
 
 /** What the settings UI may see: the key itself never leaves the server. */
@@ -43,6 +46,9 @@ export interface ManagerSettingsView {
   agyPromptRewrite: boolean
   /** Number of extra rules in the settings file. */
   agyPromptRewriteRules: number
+  agyAccount: string
+  /** The accounts that exist, filled in by the settings route (a disk read, no call to Google). */
+  agyAccounts?: AgyAccount[]
   baseUrl: string
   hasApiKey: boolean
   apiKeyHint: string
@@ -59,6 +65,13 @@ export const DEFAULT_MANAGER_SETTINGS: ManagerSettings = {
   agyTitles: true,
   agyPromptRewrite: false,
   agyPromptRewrites: [],
+  agyAccount: '',
+}
+
+function parseAgyAccount(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === '') return ''
+  if (typeof raw !== 'string' || !AGY_ACCOUNT_NAME.test(raw)) throw new Error('agy account must be a folder name (letters, digits, . _ @ + -)')
+  return raw
 }
 
 const MAX_PROMPT_REWRITES = 50
@@ -126,6 +139,13 @@ function parseStored(raw: unknown): ManagerSettings {
     agyTitles: data.agyTitles !== false,
     agyPromptRewrite: data.agyPromptRewrite === true,
     agyPromptRewrites: parsePromptRewrites(data.agyPromptRewrites),
+    agyAccount: (() => {
+      try { return parseAgyAccount(data.agyAccount) } catch {
+        // A typo here moves the traffic to the default Google account, so say so.
+        console.warn(`[dsh-antigravity-oauth] route settings: agy account ${JSON.stringify(data.agyAccount).slice(0, 80)} is not a valid folder name; using the default account`)
+        return ''
+      }
+    })(),
   }
 }
 
@@ -137,6 +157,7 @@ export function viewOf(settings: ManagerSettings): ManagerSettingsView {
     agyTitles: settings.agyTitles,
     agyPromptRewrite: settings.agyPromptRewrite,
     agyPromptRewriteRules: settings.agyPromptRewrites.length,
+    agyAccount: settings.agyAccount,
     baseUrl: settings.baseUrl,
     hasApiKey: settings.apiKey.length > 0,
     apiKeyHint: settings.apiKey.length >= 8 ? `…${settings.apiKey.slice(-4)}` : '',
@@ -189,6 +210,7 @@ export class AntigravityManagerStore {
       agyPromptRewrite: typeof data.agyPromptRewrite === 'boolean' ? data.agyPromptRewrite : current.agyPromptRewrite,
       // Extra rules are edited in the file; the UI never sends them, so they are kept.
       agyPromptRewrites: data.agyPromptRewrites === undefined ? current.agyPromptRewrites : parsePromptRewrites(data.agyPromptRewrites),
+      agyAccount: data.agyAccount === undefined ? current.agyAccount : parseAgyAccount(data.agyAccount),
     }
     await writeFileAtomic(this.filename, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, dirMode: 0o700 })
     this.cached = { settings: next, at: Date.now() }

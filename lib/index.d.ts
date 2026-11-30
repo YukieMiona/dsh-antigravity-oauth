@@ -393,6 +393,8 @@ interface ManagerSettings {
     find: string;
     replace: string;
   }>;
+  /** agy account for the `agy` route (a folder name, see agy/accounts.ts); "" is the default account. */
+  agyAccount: string;
 }
 declare class AntigravityManagerStore {
   readonly filename: string;

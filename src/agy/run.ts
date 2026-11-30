@@ -12,8 +12,9 @@ import { join } from 'node:path'
  * environment variable"); only the value `true` works, `1` does not (verified 2026-11-15). Run
  * `agy update` to update by hand. Interactive `agy` runs still update themselves.
  */
-export function agyEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
+export function agyEnv(base: NodeJS.ProcessEnv = process.env, home?: string): NodeJS.ProcessEnv {
+  // `home` selects the agy account (see accounts.ts): agy keeps its sign-in under HOME.
+  return { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: 'true', ...home === undefined ? {} : { HOME: home } }
 }
 
 /**
@@ -92,6 +93,8 @@ export interface AgyRunOptions {
   deadlineAt?: number
   /** Wait in the queue ahead of requests that are not interactive. */
   interactive?: boolean
+  /** HOME of the agy account to use (see accounts.ts); undefined is the default account. */
+  home?: string
   /**
    * Use the started spare process when one with the same arguments is waiting, and start the next
    * spare after a successful run. Only for runs whose arguments repeat (a fixed agent template).
@@ -278,7 +281,8 @@ export function parseDuration(text: string): number | undefined {
 
 /** Sort a refusal reason into a 429 class; undefined when the reason is not a 429. */
 export function classifyRateLimit(reason: string): RateLimit | undefined {
-  if (!RATE_LIMITED.test(reason)) return undefined
+  // A spent quota can come without the 429 status text ("Individual quota reached. Resets in 69h").
+  if (!RATE_LIMITED.test(reason) && !QUOTA_SPENT.test(reason)) return undefined
   let delayMs: number | undefined
   for (const pattern of TOLD_DELAY) {
     const found = pattern.exec(reason)?.[1]
@@ -302,7 +306,9 @@ export function formatWait(ms: number): string {
 }
 
 /** Record a 429 and return how long it holds requests back. Exported for tests. */
-export function holdAfter(limit: RateLimit, model: string, now = Date.now()): number {
+export function holdAfter(limit: RateLimit, model: string, now = Date.now(), home?: string): number {
+  // A run of the account before a switch can end after it; its hold must not stop the new account.
+  if (home !== undefined && holdsAccount !== null && home !== holdsAccount) return limit.delayMs ?? RATE_LIMIT_BASE_HOLD_MS
   if (limit.kind === 'quota-spent') {
     const hold = Math.min(QUOTA_SPENT_MAX_HOLD_MS, limit.delayMs ?? QUOTA_SPENT_HOLD_MS)
     quotaSpentUntil.set(model, Math.max(quotaSpentUntil.get(model) ?? 0, now + hold))
@@ -328,6 +334,22 @@ export function quotaRetryAfter(model: string, now = Date.now()): number {
   return until > now ? Math.ceil((until - now) / 1000) : 0
 }
 
+/**
+ * Holds belong to the account that got the 429 or the spent quota. When the owner selects another
+ * account, they no longer apply.
+ */
+let holdsAccount: string | null = null
+function followAccount(home: string | undefined): void {
+  const key = home ?? ''
+  if (holdsAccount !== null && holdsAccount !== key) {
+    capacityUntil.clear()
+    quotaSpentUntil.clear()
+    rateLimitedUntil = 0
+    rateLimitStreak = 0
+  }
+  holdsAccount = key
+}
+
 /** For tests: forget every capacity refusal and 429. */
 export function resetCapacityCooldown(): void {
   capacityUntil.clear()
@@ -336,6 +358,7 @@ export function resetCapacityCooldown(): void {
   rateLimitStreak = 0
   lastRateLimitAt = 0
   firstOutputSamples = []
+  holdsAccount = null
 }
 
 /**
@@ -418,10 +441,10 @@ const RETRY_LINE = /Run: attempt (\d+) failed \((.*)\), retrying in/g
 const TOO_LARGE = /maxMessageTokens must be positive|exceeds? (the )?(context|token) (window|limit)/i
 
 /** The error for a refused model call. A 429 also starts its hold, so call this once for each run. */
-function upstreamError(reason: string, model: string): AgyError {
+function upstreamError(reason: string, model: string, home?: string): AgyError {
   const limit = classifyRateLimit(reason)
   if (limit !== undefined) {
-    const hold = holdAfter(limit, model)
+    const hold = holdAfter(limit, model, Date.now(), home ?? '')
     const detail = reason.slice(0, 200)
     return limit.kind === 'quota-spent'
       ? new AgyError(`Google says the quota for ${model} is used up (${detail}); ${model} rests for ${formatWait(hold)}`, 'rate-limited', hold)
@@ -481,7 +504,7 @@ let spare: Spare | undefined
 
 // The key follows agyArgs: an effort-named model ID gets no --effort, so the effort is not part of it.
 const spareKey = (options: AgyRunOptions): string =>
-  JSON.stringify([options.binary, options.cwd, options.model, modelNamesEffort(options.model) ? '' : options.effort ?? '', options.agent ?? ''])
+  JSON.stringify([options.binary, options.cwd, options.model, modelNamesEffort(options.model) ? '' : options.effort ?? '', options.agent ?? '', options.home ?? ''])
 
 function dropSpare(stale: Spare): void {
   clearTimeout(stale.idle)
@@ -509,7 +532,7 @@ async function startSpare(options: AgyRunOptions): Promise<void> {
   if (memoryProbe() < AGY_SECOND_SLOT_MIN_AVAILABLE_BYTES) return
   const log = join(await agyLogDir(), `run-${randomUUID()}.log`)
   if (spare !== undefined) return
-  const child = spawn(options.binary, agyArgs(options, log), { cwd: options.cwd, env: agyEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+  const child = spawn(options.binary, agyArgs(options, log), { cwd: options.cwd, env: agyEnv(process.env, options.home), stdio: ['pipe', 'pipe', 'pipe'] })
   const started: Spare = {
     key: spareKey(options),
     child,
@@ -558,6 +581,7 @@ function takeSpare(options: AgyRunOptions): Spare | undefined {
  */
 export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEvent> {
   if (options.signal?.aborted) throw new AgyError('aborted', 'aborted')
+  followAccount(options.home)
   const resting = rateLimitRetryAfter()
   if (resting > 0) {
     throw new AgyError(`Google answered 429 a moment ago; requests resume in ${formatWait(resting * 1000)}`, 'rate-limited', resting * 1000)
@@ -666,7 +690,7 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
     // For a spare, timing starts when the request takes it; its own start-up is off the request path.
     spawnAt = Date.now()
     warmRun = taken !== undefined
-    child = taken?.child ?? spawn(options.binary, agyArgs(options, log), { cwd: options.cwd, env: agyEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
+    child = taken?.child ?? spawn(options.binary, agyArgs(options, log), { cwd: options.cwd, env: agyEnv(process.env, options.home), stdio: ['pipe', 'pipe', 'pipe'] })
     const running = child
     options.signal?.addEventListener('abort', onAbort, { once: true })
     if (deadlineAt !== undefined) {
@@ -700,9 +724,9 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
         retries += 1
         lastRefusal = match[2]!
         // A request with a deadline has no time for agy's retries.
-        const limit = RATE_LIMITED.test(lastRefusal) || deadlineAt !== undefined ? 1 : options.maxUpstreamAttempts
+        const limit = classifyRateLimit(lastRefusal) !== undefined || deadlineAt !== undefined ? 1 : options.maxUpstreamAttempts
         if (gaveUp === undefined && limit !== undefined && Number(match[1]) >= limit) {
-          gaveUp = upstreamError(lastRefusal, options.model)
+          gaveUp = upstreamError(lastRefusal, options.model, options.home)
           stopChild(running)
         }
       }
@@ -782,11 +806,16 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
           queue.push({ type: 'result', result })
           return finish()
         }
+        // agy reports a spent quota in its result ("Individual quota reached. ... Resets in 69h"), not
+        // always as a refused call in its log; it is a 429 with a hold, not a plain failure.
+        if (resultError !== undefined && result?.status !== 'SUCCESS' && classifyRateLimit(resultError) !== undefined) {
+          return finish(upstreamError(resultError, options.model, options.home))
+        }
         if (resultError !== undefined && TOO_LARGE.test(resultError)) {
           return finish(new AgyError(`the request is larger than the Antigravity CLI accepts for ${options.model} (${resultError.slice(0, 200)})`, 'too-large'))
         }
         // agy gave up by itself after its own retries, before any model call succeeded.
-        if (lastRefusal !== undefined && !sawModelOutput) return finish(upstreamError(lastRefusal, options.model))
+        if (lastRefusal !== undefined && !sawModelOutput) return finish(upstreamError(lastRefusal, options.model, options.home))
         const refusal = lastRefusal === undefined ? '' : ` (earlier refusal: ${lastRefusal.slice(0, 200)})`
         const reason = resultError === undefined ? '' : `: ${resultError.slice(0, 300)}`
         if (result === undefined) return finish(new AgyError(`agy exited with code ${code ?? 'null'} without a result${reason}${detail ? `: ${detail}` : ''}${refusal}`, 'failed'))
@@ -827,7 +856,7 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
     const log = logFile
     const cleanUp = (): void => {
       if (log !== undefined) void unlink(log).catch(() => undefined)
-      if (forget !== undefined && options.keepConversation !== true) void forgetConversation(forget)
+      if (forget !== undefined && options.keepConversation !== true) void forgetConversation(forget, agyAppDataDir(options.home))
       release()
     }
     // The slot is free only once the process is gone, so two never overlap on a closed stream.
@@ -851,8 +880,8 @@ export async function* streamAgy(options: AgyRunOptions): AsyncGenerator<AgyEven
  * ~/.gemini/antigravity-cli). The plugin never resumes one, and they hold the full prompt, so
  * they only use disk (about 90 MB a day at Nami's volume) and keep chat text around.
  */
-export function agyAppDataDir(): string {
-  return join(homedir(), '.gemini', 'antigravity-cli')
+export function agyAppDataDir(home: string = homedir()): string {
+  return join(home, '.gemini', 'antigravity-cli')
 }
 
 const CONVERSATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -925,9 +954,9 @@ export interface AgyStatus {
   quota?: AgyQuota
 }
 
-export function capture(binary: string, args: string[], timeoutMs: number): Promise<{ stdout: string, stderr: string, error?: NodeJS.ErrnoException }> {
+export function capture(binary: string, args: string[], timeoutMs: number, home?: string): Promise<{ stdout: string, stderr: string, error?: NodeJS.ErrnoException }> {
   return new Promise(resolve => {
-    const child = spawn(binary, args, { env: agyEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(binary, args, { env: agyEnv(process.env, home), stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs)
@@ -964,8 +993,8 @@ export function parseAgyQuota(stdout: string): AgyQuota | undefined {
  * Health of the official CLI without spending quota: `agy models` needs a signed-in CLI, and
  * `/usage` reports what is left. The steps run one after another because each agy start is heavy.
  */
-export async function checkAgy(binary: string, timeoutMs = 30_000): Promise<AgyStatus> {
-  const listed = await capture(binary, ['models'], timeoutMs)
+export async function checkAgy(binary: string, timeoutMs = 30_000, home?: string): Promise<AgyStatus> {
+  const listed = await capture(binary, ['models'], timeoutMs, home)
   if (listed.error !== undefined) {
     const missing = listed.error.code === 'ENOENT'
     return { installed: !missing, signedIn: false, models: [], error: missing ? `not found at ${binary}` : listed.error.message }
@@ -977,8 +1006,8 @@ export async function checkAgy(binary: string, timeoutMs = 30_000): Promise<AgyS
     const notSignedIn = /sign in/i.test(`${listed.stdout}\n${listed.stderr}`)
     return { installed: true, signedIn: false, models: [], error: notSignedIn ? 'not signed in' : usefulStderr(listed.stderr) || 'no models listed' }
   }
-  const version = /^(\d+\.\d+\.\d+)\s*$/m.exec((await capture(binary, ['--version'], 10_000)).stdout)?.[1]
-  const quota = parseAgyQuota((await capture(binary, ['-p', '/usage', '--output-format', 'stream-json'], timeoutMs)).stdout)
+  const version = /^(\d+\.\d+\.\d+)\s*$/m.exec((await capture(binary, ['--version'], 10_000, home)).stdout)?.[1]
+  const quota = parseAgyQuota((await capture(binary, ['-p', '/usage', '--output-format', 'stream-json'], timeoutMs, home)).stdout)
   return {
     installed: true,
     signedIn: true,

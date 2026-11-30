@@ -410,6 +410,42 @@ process.stdin.on('data', d => {
     await vi.waitFor(() => expect(hasAgySpare()).toBe(true))
   })
 
+  it('reads a spent quota from the result as a 429 with a hold until the reset', async () => {
+    const spawned = join(dir, 'spawned-spent')
+    const spent = await fakeAgy(`require('node:fs').appendFileSync(${JSON.stringify(spawned)}, 'x'); process.stdin.resume(); process.stdin.on('end', () => { console.log(JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 69h' } })); process.exit(1) })`, 'agy-result-spent')
+    await expect(runAgy({ binary: spent, cwd: join(dir, 'ws'), model: 'm', prompt: 'x' })).rejects.toMatchObject({ kind: 'rate-limited', retryAfterMs: 69 * 3_600_000 })
+    // Held: no second agy process for that model until the reset.
+    await expect(runAgy({ binary: spent, cwd: join(dir, 'ws'), model: 'm', prompt: 'x' })).rejects.toMatchObject({ kind: 'rate-limited', message: expect.stringContaining('used up') })
+    expect((await readFile(spawned, 'utf8')).length).toBe(1)
+  })
+
+  it('runs agy with the HOME of the selected account, and an account switch drops its holds and spare', async () => {
+    setMemoryProbe(() => 2 * 1024 ** 3)
+    const homes = join(dir, 'homes.log')
+    const binary = await fakeAgy(`
+const fs = require('node:fs')
+let buf = ''
+process.stdin.on('data', d => {
+  buf += d
+  if (!buf.includes('\\n')) return
+  fs.appendFileSync(${JSON.stringify(homes)}, process.env.HOME + '\\n')
+  console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }))
+  process.exit(0)
+})
+process.stdin.on('end', () => {})`, 'agy-home')
+    const a = join(dir, 'acct-a'), b = join(dir, 'acct-b')
+    const base = { binary, cwd: join(dir, 'ws'), model: 'm', agent: 'fixed', prompt: 'x', warm: true }
+    await runAgy({ ...base, home: a })
+    await vi.waitFor(() => expect(hasAgySpare()).toBe(true))
+    // A hold that account A earned does not stop account B.
+    holdAfter({ kind: 'quota-spent' }, 'm')
+    await runAgy({ ...base, home: b })
+    expect((await readFile(homes, 'utf8')).trim().split('\n')).toEqual([a, b])
+    // A run of account A that ends after the switch to B leaves no hold on B.
+    holdAfter({ kind: 'quota-spent', delayMs: 3_600_000 }, 'm', Date.now(), a)
+    expect(quotaRetryAfter('m')).toBe(0)
+  })
+
   it('starts no spare without memory to spare or for a run that is not warm', async () => {
     const ok = await fakeAgy(`process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })))`, 'agy-nospare')
     setMemoryProbe(() => 100 * 1024 ** 2)

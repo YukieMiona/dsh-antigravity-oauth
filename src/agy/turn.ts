@@ -47,6 +47,8 @@ export interface AgyTurnOptions {
   deadlineAt?: number
   /** See `AgyRunOptions.interactive`. */
   interactive?: boolean
+  /** HOME of the agy account (see accounts.ts); undefined is the default account. */
+  home?: string
   /** Rules applied to the system instructions before they go to agy (see prompt-rewrite.ts). */
   promptRewrites?: readonly PromptRewrite[]
   /**
@@ -157,7 +159,7 @@ const TOO_LARGE_SHARES = [1, 0.6, 0.25] as const
  * visible text as it streams, then one `done` event with the validated tool calls and usage.
  */
 export async function* agyTurn(options: AgyTurnOptions): AsyncGenerator<AgyTurnEvent> {
-  noteAgyUse(options.binary)
+  noteAgyUse(options.binary, Date.now(), options.home)
   if (options.promptRewrites !== undefined && options.promptRewrites.length > 0) {
     const rewritten = rewriteRequest(options.request, options.promptRewrites)
     if (rewritten.count > 0) console.info(`[dsh-antigravity-oauth] agy prompt rewrite: ${rewritten.count} replacement(s)`)
@@ -187,6 +189,7 @@ export async function* agyTurn(options: AgyTurnOptions): AsyncGenerator<AgyTurnE
       ...options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt },
       ...options.interactive === true ? { interactive: true } : {},
       ...warm ? { warm: true } : {},
+      ...options.home === undefined ? {} : { home: options.home },
     })
     const filter = new ToolCallFilter()
     let streamed = ''

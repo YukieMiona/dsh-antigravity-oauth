@@ -1,3 +1,4 @@
+import { agyAccountHome, listAgyAccounts } from './agy/accounts.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -268,7 +269,8 @@ export function registerAntigravityAuthRoutes(
         handler: async (req, res) => {
           if (!trustedRequest(req)) return json(res, 403, { error: 'forbidden' })
           try {
-            if (req.method === 'GET') return json(res, 200, viewOf(await session.manager.read()))
+            const withAccounts = async (view: ReturnType<typeof viewOf>) => ({ ...view, agyAccounts: await listAgyAccounts(String(session.store?.filename)) })
+            if (req.method === 'GET') return json(res, 200, await withAccounts(viewOf(await session.manager.read())))
             if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
             if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
               return json(res, 415, { error: 'application/json required' })
@@ -276,7 +278,7 @@ export function registerAntigravityAuthRoutes(
             const saved = await session.manager.save(await readJson(req))
             // The model route depends on the bridge switch, so refresh it before answering.
             await notify()
-            json(res, 200, viewOf(saved))
+            json(res, 200, await withAccounts(viewOf(saved)))
           } catch (error) {
             json(res, 400, { error: safeMessage(error) })
           }
@@ -295,7 +297,7 @@ export function registerAntigravityAuthRoutes(
             // An empty key field in the UI means "use the saved key", so the key never has to round-trip.
             const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim().length > 0 ? body.apiKey.trim() : stored.apiKey
             // Gateway and agy checks are independent; run them side by side.
-            const [bridge, agy] = await Promise.all([probeBridge({ baseUrl, apiKey }), checkAgy(stored.agyPath)])
+            const [bridge, agy] = await Promise.all([probeBridge({ baseUrl, apiKey }), checkAgy(stored.agyPath, 30_000, agyAccountHome(String(session.store?.filename), stored.agyAccount))])
             json(res, 200, { ...bridge, agy })
           } catch (error) {
             json(res, 400, { error: safeMessage(error) })
