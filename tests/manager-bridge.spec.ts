@@ -14,7 +14,7 @@ import {
 import { probeBridge } from '../src/manager/probe.ts'
 import { AntigravityManagerStore, normalizeBaseUrl, viewOf } from '../src/manager/store.ts'
 
-const settings = { route: 'gateway' as const, enabled: true, baseUrl: 'http://127.0.0.1:8045/v1', apiKey: 'sk-fixture-key', agyPath: '/opt/fixture/agy', agyTitles: true, agyPromptRewrite: false, agyPromptRewrites: [] }
+const settings = { route: 'gateway' as const, enabled: true, baseUrl: 'http://127.0.0.1:8045/v1', apiKey: 'sk-fixture-key', agyPath: '/opt/fixture/agy', agyTitles: true, agyPromptRewrite: false, agyPromptRewrites: [], agyAccount: '' }
 
 function msg(role: string, content: unknown[], extra: Record<string, unknown> = {}) {
   return { id: `${role}-${Math.random()}`, role, source: { kind: role }, content, ...extra }
@@ -78,6 +78,18 @@ describe('AntigravityManagerStore', () => {
     const saved = await store.save({ agyPromptRewrite: true })
     expect(saved).toMatchObject({ agyPromptRewrite: true, agyPromptRewrites: [{ find: 'x', replace: 'y' }] })
     expect(viewOf(saved)).toMatchObject({ agyPromptRewrite: true, agyPromptRewriteRules: 1 })
+  })
+
+  it('keeps a valid agy account and refuses a name that is not a folder name', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'agy-mgr-'))
+    const file = join(dir, 'm.json')
+    await writeFile(file, JSON.stringify({ route: 'agy', agyAccount: '../etc' }))
+    const store = new AntigravityManagerStore(file)
+    expect((await store.read()).agyAccount).toBe('')
+    expect((await store.save({ agyAccount: 'work@example.com' })).agyAccount).toBe('work@example.com')
+    expect((await store.save({ agyPromptRewrite: true })).agyAccount).toBe('work@example.com')
+    await expect(store.save({ agyAccount: 'a/b' })).rejects.toThrow()
+    expect(viewOf(await store.read()).agyAccount).toBe('work@example.com')
   })
 
   it('rejects unsafe gateway URLs and masks the key in the UI view', () => {

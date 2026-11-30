@@ -52,6 +52,7 @@ import {
   withSearchContinueGuidance,
 } from './search-turn.ts'
 import type { AntigravitySession } from './session.ts'
+import { agyAccountHome } from './agy/accounts.ts'
 import { rewritesFor } from './agy/prompt-rewrite.ts'
 import { isAccountBannedError } from './ban.ts'
 import { streamBridge, toBridgeMessages, toBridgeTools, type BridgeRequest } from './manager/bridge.ts'
@@ -748,6 +749,7 @@ export class AntigravityAdapter extends LlmAdapter {
       for await (const event of agyTurn({
         binary: settings.agyPath,
         workspace: agyWorkspace(String(this.session.store?.filename)),
+        ...settings.agyAccount ? { home: agyAccountHome(String(this.session.store?.filename), settings.agyAccount) } : {},
         model: targetModel,
         effort,
         request: options,

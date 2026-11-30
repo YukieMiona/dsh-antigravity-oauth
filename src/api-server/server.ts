@@ -7,6 +7,7 @@ import { lastAgyReading } from '../agy/quota-watch.ts'
 import { AgyError, CAPACITY_COOLDOWN_MS, rateLimitRetryAfter, stopAgySpare } from '../agy/run.ts'
 import { agyTurn, agyWorkspace, type AgyImage } from '../agy/turn.ts'
 import { rewritesFor, type PromptRewrite } from '../agy/prompt-rewrite.ts'
+import { agyAccountHome } from '../agy/accounts.ts'
 import { chatCompletionsUrl, type ManagerSettings } from '../manager/store.ts'
 import type { AntigravitySession } from '../session.ts'
 import type {
@@ -543,6 +544,7 @@ export class AntigravityApiServer {
     onActivity?: () => void,
     hints: AgyRequestHints = {},
     promptRewrites: readonly PromptRewrite[] = [],
+    home?: string,
   ): AsyncIterable<any> {
     const images: OpenAiImages = new Map()
     const request = openAiToRequest(body, images)
@@ -554,6 +556,7 @@ export class AntigravityApiServer {
     for await (const event of agyTurn({
       binary,
       workspace: agyWorkspace(String(this.session.store?.filename)),
+      ...home === undefined ? {} : { home },
       model,
       effort,
       request,
@@ -733,7 +736,7 @@ export class AntigravityApiServer {
 
     try {
       const source: AsyncIterable<any> = viaAgy
-        ? this.agyEvents(routeSettings.agyPath, publicId, effort, body, abortController.signal, touch, agyHintsOf(req.headers, startedAt), rewritesFor(routeSettings))
+        ? this.agyEvents(routeSettings.agyPath, publicId, effort, body, abortController.signal, touch, agyHintsOf(req.headers, startedAt), rewritesFor(routeSettings), agyAccountHome(String(this.session.store?.filename), routeSettings.agyAccount ?? ''))
         : await this.openWithFailover(publicId, input, lease, abortController.signal)
       // Read the first event before any header goes out, so a failure still gets an HTTP status.
       const iterator = source[Symbol.asyncIterator]()

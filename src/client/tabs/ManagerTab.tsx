@@ -5,7 +5,7 @@ import type { BridgeProbeResult } from '../../manager/probe.ts'
 import { REASONING_EFFORTS, routeChatModel } from '../../models.ts'
 import { AGY_TESTED_LINE, isTestedAgyVersion } from '../../agy/version.ts'
 
-export type BridgePatch = { route?: RouteKind, enabled?: boolean, baseUrl?: string, apiKey?: string, agyTitles?: boolean, agyPromptRewrite?: boolean }
+export type BridgePatch = { route?: RouteKind, enabled?: boolean, baseUrl?: string, apiKey?: string, agyTitles?: boolean, agyPromptRewrite?: boolean, agyAccount?: string }
 
 export interface ManagerTabProps {
   t: (key: AntigravityKey, params?: Record<string, unknown>) => string
@@ -161,6 +161,24 @@ export function ManagerTab({ t, settings, enabledModels, save, test }: ManagerTa
                 : agy.installed ? t('agyNotSignedIn') : t('agyNotInstalled')}
           />
         </div>
+        {route === 'agy' ? (
+          <label className="dsh-agy-field">
+            <span className="dsh-agy-control-label">{t('agyAccount')}</span>
+            <select
+              className="dsh-agy-select"
+              aria-label={t('agyAccount')}
+              value={settings.agyAccount ?? ''}
+              disabled={busy}
+              onChange={event => { void persist({ agyAccount: event.target.value }) }}
+            >
+              {(settings.agyAccounts ?? [{ name: settings.agyAccount ?? '', signedIn: true }]).map(account => (
+                <option key={account.name} value={account.name}>
+                  {(account.name === '' ? t('agyAccountDefault') : account.name) + (account.signedIn ? '' : ` (${t('agyAccountSignedOut')})`)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         {route === 'agy' ? (
           <label className="dsh-agy-option">
             <input
